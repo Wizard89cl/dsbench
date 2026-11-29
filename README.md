@@ -49,6 +49,9 @@ Open `http://127.0.0.1:8785` in your browser.
 python3 -m unittest discover -s tests -v
 ```
 
+<img width="1337" height="987" alt="Captura desde 2026-11-28 22-15-19" src="https://github.com/user-attachments/assets/ac028036-9a58-4418-876c-4170624523df" />
+
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
