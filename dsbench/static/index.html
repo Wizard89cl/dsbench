@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>dsbench — Local LLM Benchmark Runner</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">dsbench</span>
+        <span class="brand-sub">llama-bench &amp; ik_llama.cpp runner</span>
+      </div>
+      <div class="hw-badges" id="hw-badges">
+        <span class="badge">Detecting hardware...</span>
+      </div>
+    </header>
+
+    <section class="telemetry-strip" id="telemetry-strip">
+      <div class="metric-card">
+        <div class="metric-label">CPU Usage</div>
+        <div class="metric-val" id="t-cpu">--%</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">System RAM</div>
+        <div class="metric-val" id="t-ram">-- / -- GB</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">CPU0 / CPU1 Temp</div>
+        <div class="metric-val" id="t-cputemp">-- / -- °C</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">GPU Util</div>
+        <div class="metric-val" id="t-gpu">--%</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">VRAM</div>
+        <div class="metric-val" id="t-vram">-- / -- MB</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">GPU Temp / Power</div>
+        <div class="metric-val" id="t-gputemp">-- °C · -- W</div>
+      </div>
+    </section>
+
+    <main class="grid-two">
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Benchmark Queue</h2>
+          <div class="inline-controls">
+            <input type="text" id="phase-input" class="input-sm" value="Baseline" placeholder="Phase label (e.g. Baseline, Tuning)" title="Phase / tag saved with each result" />
+            <input type="number" id="cooldown-input" class="input-sm" style="width:76px;min-width:76px" value="0" min="0" max="300" title="Cooldown seconds between presets" placeholder="Cool(s)" />
+            <button class="btn btn-primary" id="btn-run">Run Selected</button>
+            <button class="btn btn-danger" id="btn-stop" disabled>Stop</button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <button class="btn btn-ghost btn-xs" id="btn-select-all">Select All</button>
+          <button class="btn btn-ghost btn-xs" id="btn-select-none">Select None</button>
+          <span class="muted" id="runner-progress">Idle</span>
+        </div>
+
+        <div class="preset-list" id="preset-list"></div>
+
+        <details class="builder" id="builder-details" open>
+          <summary>Preset Builder</summary>
+          <form id="preset-form" class="form-grid">
+            <input type="hidden" id="f-id" />
+            <label>
+              <span>Preset Label</span>
+              <input type="text" id="f-label" required placeholder="e.g. Qwen3-30B-A3B · NUMA0" />
+            </label>
+            <label>
+              <span>Engine</span>
+              <select id="f-engine">
+                <option value="llama-bench">llama-bench (llama.cpp)</option>
+                <option value="ik-bench">ik-bench (ik_llama.cpp)</option>
+              </select>
+            </label>
+            <label class="span-2">
+              <span>Quick Profile (optional)</span>
+              <select id="f-profile">
+                <option value="">-- Choose a template or customize flags below --</option>
+                <option value="defaults">Engine Defaults (only -m &amp; -o json)</option>
+                <option value="full_gpu">Full GPU (-ngl 99 -fa 1)</option>
+                <option value="cpu_only">CPU Only (-ngl 0)</option>
+                <option value="hybrid_llama">Hybrid MoE · llama.cpp (-ngl 99 -ncmoe 99)</option>
+                <option value="hybrid_ik">Hybrid MoE · ik_llama (-ngl 99 -cmoe -rtr 1 -fmoe 1)</option>
+              </select>
+            </label>
+            <label class="span-2">
+              <span>GGUF Model</span>
+              <select id="f-model-select"></select>
+              <input type="text" id="f-model" required placeholder="/path/to/model.gguf" class="mt-xs" />
+            </label>
+            <label>
+              <span class="check-label"><input type="checkbox" id="use-ngl" /> GPU Layers (-ngl)</span>
+              <input type="number" id="f-ngl" value="99" min="0" disabled />
+            </label>
+            <label>
+              <span class="check-label"><input type="checkbox" id="use-threads" /> Threads (-t)</span>
+              <input type="number" id="f-threads" value="16" min="1" disabled />
+            </label>
+            <label>
+              <span class="check-label"><input type="checkbox" id="use-nprompt" /> Prompt (-p)</span>
+              <input type="number" id="f-nprompt" value="512" min="0" disabled />
+            </label>
+            <label>
+              <span class="check-label"><input type="checkbox" id="use-ngen" /> Gen (-n)</span>
+              <input type="number" id="f-ngen" value="128" min="0" disabled />
+            </label>
+            <label>
+              <span class="check-label"><input type="checkbox" id="use-reps" /> Reps (-r)</span>
+              <input type="number" id="f-reps" value="2" min="1" disabled />
+            </label>
+            <label>
+              <span>NUMA Policy</span>
+              <select id="f-numa">
+                <option value="none">Default (none)</option>
+                <option value="numactl_node0">numactl node 0</option>
+                <option value="numactl_node1">numactl node 1</option>
+                <option value="llama_isolate">--numa isolate</option>
+                <option value="llama_distribute">--numa distribute</option>
+              </select>
+            </label>
+            <label class="span-2">
+              <span>Extra Flags</span>
+              <input type="text" id="f-extra" placeholder="e.g. -cmoe -rtr 1 -fmoe 1  or  -fa 1 -b 512 -ub 256" />
+            </label>
+            <div class="span-2 cmd-preview" id="cmd-preview"></div>
+            <div class="span-2 form-actions">
+              <button type="submit" class="btn btn-primary">Save Preset</button>
+              <button type="button" class="btn btn-ghost" id="btn-reset-form">Clear</button>
+            </div>
+          </form>
+        </details>
+      </section>
+
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Live Runner Logs</h2>
+          <div class="peaks" id="runner-peaks">Peak T: --</div>
+        </div>
+        <pre class="log-box" id="log-box">Ready.</pre>
+
+        <div class="panel-header mt-md">
+          <h2>Local GGUF Models &amp; Paths</h2>
+          <button class="btn btn-ghost btn-xs" id="btn-rescan">Rescan</button>
+        </div>
+
+        <form id="config-form" class="form-grid compact">
+          <label class="span-2">
+            <span>Model Directories (one per line)</span>
+            <textarea id="cfg-models-dirs" rows="2" placeholder="/path/to/models"></textarea>
+          </label>
+          <label>
+            <span>llama-bench Path</span>
+            <input type="text" id="cfg-llama-bench" placeholder="/usr/local/bin/llama-bench" />
+          </label>
+          <label>
+            <span>ik-bench Path</span>
+            <input type="text" id="cfg-ik-bench" placeholder="/path/to/ik_llama.cpp/build/bin/llama-bench" />
+          </label>
+          <div class="span-2 form-actions">
+            <button type="submit" class="btn btn-ghost btn-xs">Save Paths &amp; Rescan</button>
+          </div>
+        </form>
+
+        <div class="models-list" id="models-list"></div>
+      </section>
+    </main>
+
+    <section class="panel mt-md">
+      <div class="panel-header">
+        <h2>Phase Comparison</h2>
+        <div class="inline-controls">
+          <select id="chart-metric" class="input-sm">
+            <option value="tg_ts">Decode (tg tok/s)</option>
+            <option value="pp_ts">Prefill (pp tok/s)</option>
+          </select>
+        </div>
+      </div>
+      <div class="chart-area" id="chart-area"></div>
+    </section>
+
+    <section class="panel mt-md">
+      <div class="panel-header">
+        <h2>Benchmark History</h2>
+        <div class="inline-controls">
+          <input type="text" id="filter-results" class="input-sm" placeholder="Filter by model, phase, preset..." />
+          <a class="btn btn-ghost btn-xs" href="/api/export?format=md" target="_blank">Export MD</a>
+          <a class="btn btn-ghost btn-xs" href="/api/export?format=csv" target="_blank">Export CSV</a>
+          <a class="btn btn-ghost btn-xs" href="/api/export?format=json" target="_blank">Export JSON</a>
+          <button type="button" class="btn btn-danger btn-xs" id="btn-clear-results">Clear All</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Preset</th>
+              <th>Phase</th>
+              <th>Engine</th>
+              <th>Model</th>
+              <th class="num">PP (t/s)</th>
+              <th class="num">TG (t/s)</th>
+              <th class="num">CPU0 Peak</th>
+              <th class="num">GPU Peak</th>
+              <th>Time</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="results-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
