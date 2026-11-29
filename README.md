@@ -1,3 +1,5 @@
+![dsbench](assets/banner.png)
+
 # dsbench
 
 Web UI and automated benchmark runner for `llama-bench` (`llama.cpp`) and `ik_llama.cpp` — companion to [`dsmon`](https://github.com/Wizard89cl/dsmon).
