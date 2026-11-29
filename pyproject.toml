@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dsbench"
+version = "0.1.0"
+description = "Web UI and automated benchmark runner for llama-bench and ik_llama.cpp (companion to dsmon)"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+dsbench = "dsbench.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["dsbench*"]
+
+[tool.setuptools.package-data]
+dsbench = ["static/*"]
