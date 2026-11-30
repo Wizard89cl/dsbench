@@ -27,6 +27,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--llama-bench", default=None, help="Path to llama.cpp llama-bench binary")
     parser.add_argument("--ik-bench", default=None, help="Path to ik_llama.cpp llama-bench binary")
+    parser.add_argument("--strata", default=None, help="Path to Strata binary")
+    parser.add_argument("--strata-q36", default=None, help="Path to strata-q36 binary")
+    parser.add_argument("--kindi", default=None, help="Path to Kindi venv python binary")
     return parser.parse_args(argv)
 
 
@@ -40,6 +43,9 @@ def main(argv: list[str] | None = None) -> int:
         "models_dirs": args.models_dirs,
         "llama_bench": args.llama_bench,
         "ik_bench": args.ik_bench,
+        "strata": args.strata,
+        "strata_q36": args.strata_q36,
+        "kindi": args.kindi,
     }
     cfg = BenchConfig.load(config_path=config_path, cli_overrides=overrides)
     server = create_server(cfg, config_path=config_path)

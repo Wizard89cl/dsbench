@@ -11,7 +11,7 @@
     <header class="topbar">
       <div class="brand">
         <span class="brand-mark">dsbench</span>
-        <span class="brand-sub">llama-bench &amp; ik_llama.cpp runner</span>
+        <span class="brand-sub">llama-bench · ik_llama.cpp · Strata runner</span>
       </div>
       <div class="hw-badges" id="hw-badges">
         <span class="badge">Detecting hardware...</span>
@@ -51,7 +51,7 @@
           <h2>Benchmark Queue</h2>
           <div class="inline-controls">
             <input type="text" id="phase-input" class="input-sm" value="Baseline" placeholder="Phase label (e.g. Baseline, Tuning)" title="Phase / tag saved with each result" />
-            <input type="number" id="cooldown-input" class="input-sm" style="width:76px;min-width:76px" value="0" min="0" max="300" title="Cooldown seconds between presets" placeholder="Cool(s)" />
+            <input type="number" id="cooldown-input" class="input-sm" style="width:76px;min-width:76px" value="20" min="0" max="300" title="Cooldown seconds between presets" placeholder="Cool(s)" />
             <button class="btn btn-primary" id="btn-run">Run Selected</button>
             <button class="btn btn-danger" id="btn-stop" disabled>Stop</button>
           </div>
@@ -78,6 +78,9 @@
               <select id="f-engine">
                 <option value="llama-bench">llama-bench (llama.cpp)</option>
                 <option value="ik-bench">ik-bench (ik_llama.cpp)</option>
+                <option value="strata">strata (Strata Native Pack)</option>
+                <option value="strata-q36">strata-q36 (Strata GGUF)</option>
+                <option value="kindi">kindi (Kindi Pack)</option>
               </select>
             </label>
             <label class="span-2">
@@ -89,6 +92,9 @@
                 <option value="cpu_only">CPU Only (-ngl 0)</option>
                 <option value="hybrid_llama">Hybrid MoE · llama.cpp (-ngl 99 -ncmoe 99)</option>
                 <option value="hybrid_ik">Hybrid MoE · ik_llama (-ngl 99 -cmoe -rtr 1 -fmoe 1)</option>
+                <option value="strata_125b">Strata · 125B Native Pack (--expert-cache 960)</option>
+                <option value="strata_q36">Strata · Qwen3.5 MoE (strata-q36 --bench-pp/--bench-tg)</option>
+                <option value="kindi_125b_cpu">Kindi · 125B CPU (qx_numa_split + MTP)</option>
               </select>
             </label>
             <label class="span-2">
@@ -163,6 +169,18 @@
           <label>
             <span>ik-bench Path</span>
             <input type="text" id="cfg-ik-bench" placeholder="/path/to/ik_llama.cpp/build/bin/llama-bench" />
+          </label>
+          <label>
+            <span>strata Path</span>
+            <input type="text" id="cfg-strata" placeholder="/path/to/Strata/build/strata" />
+          </label>
+          <label>
+            <span>strata-q36 Path</span>
+            <input type="text" id="cfg-strata-q36" placeholder="/path/to/Strata/build/strata-q36" />
+          </label>
+          <label>
+            <span>kindi Python Path</span>
+            <input type="text" id="cfg-kindi" placeholder="/srv/hub/tools/kindi/.venv/bin/python" />
           </label>
           <div class="span-2 form-actions">
             <button type="submit" class="btn btn-ghost btn-xs">Save Paths &amp; Rescan</button>

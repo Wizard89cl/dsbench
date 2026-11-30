@@ -149,6 +149,9 @@ function renderConfig() {
   $("cfg-models-dirs").value = (state.config.models_dirs || []).join("\n");
   $("cfg-llama-bench").value = state.config.engines?.["llama-bench"] || "";
   $("cfg-ik-bench").value = state.config.engines?.["ik-bench"] || "";
+  $("cfg-strata").value = state.config.engines?.["strata"] || "";
+  $("cfg-strata-q36").value = state.config.engines?.["strata-q36"] || "";
+  $("cfg-kindi").value = state.config.engines?.["kindi"] || "";
 }
 
 function renderRunner() {
@@ -180,7 +183,9 @@ function renderChart() {
     return;
   }
 
-  const phases = [...new Set(state.results.map((r) => r.phase || "Baseline"))];
+  const phases = [...new Set(state.results.map((r) => r.phase || "Baseline"))].sort((a, b) =>
+    a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" })
+  );
   const phaseColor = Object.fromEntries(
     phases.map((p, i) => [p, PHASE_COLORS[i % PHASE_COLORS.length]])
   );
@@ -321,6 +326,33 @@ function applyProfile(profile) {
     setOptField("use-reps", "f-reps", 2, 2);
     $("f-numa").value = state.hardware?.numa_nodes > 1 ? "numactl_node0" : "none";
     $("f-extra").value = "-cmoe -rtr 1 -fmoe 1";
+  } else if (profile === "strata_125b") {
+    $("f-engine").value = "strata";
+    setOptField("use-ngl", "f-ngl", null, 99);
+    setOptField("use-threads", "f-threads", null, perSock);
+    setOptField("use-nprompt", "f-nprompt", 8, 8);
+    setOptField("use-ngen", "f-ngen", 32, 32);
+    setOptField("use-reps", "f-reps", null, 1);
+    $("f-numa").value = "none";
+    $("f-extra").value = "--native /srv/nvme/models/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf --prefill 128 --expert-cache 960 --expert-cache-per-layer --expert-profile /srv/nvme/expert-profile.bin --spec 2";
+  } else if (profile === "strata_q36") {
+    $("f-engine").value = "strata-q36";
+    setOptField("use-ngl", "f-ngl", null, 99);
+    setOptField("use-threads", "f-threads", null, perSock);
+    setOptField("use-nprompt", "f-nprompt", 512, 512);
+    setOptField("use-ngen", "f-ngen", 128, 128);
+    setOptField("use-reps", "f-reps", null, 1);
+    $("f-numa").value = state.hardware?.numa_nodes > 1 ? "numactl_node0" : "none";
+    $("f-extra").value = "";
+  } else if (profile === "kindi_125b_cpu") {
+    $("f-engine").value = "kindi";
+    setOptField("use-ngl", "f-ngl", null, 0);
+    setOptField("use-threads", "f-threads", null, perSock);
+    setOptField("use-nprompt", "f-nprompt", 57, 57);
+    setOptField("use-ngen", "f-ngen", 200, 200);
+    setOptField("use-reps", "f-reps", null, 1);
+    $("f-numa").value = "none";
+    $("f-extra").value = "--ctx 4096 --warmup 1";
   }
   updateCmdPreview();
 }
@@ -334,16 +366,33 @@ function updateCmdPreview() {
   const parts = [];
   if (numa === "numactl_node0") parts.push("numactl --cpunodebind=0 --membind=0");
   if (numa === "numactl_node1") parts.push("numactl --cpunodebind=1 --membind=1");
-  parts.push(bin, "-m", model);
-  if ($("use-ngl").checked) parts.push("-ngl", $("f-ngl").value);
-  if ($("use-threads").checked) parts.push("-t", $("f-threads").value);
-  if (numa === "llama_isolate") parts.push("--numa isolate");
-  if (numa === "llama_distribute") parts.push("--numa distribute");
-  if ($("f-extra").value.trim()) parts.push($("f-extra").value.trim());
-  if ($("use-nprompt").checked) parts.push("-p", $("f-nprompt").value);
-  if ($("use-ngen").checked) parts.push("-n", $("f-ngen").value);
-  if ($("use-reps").checked) parts.push("-r", $("f-reps").value);
-  parts.push("-o json");
+  if (engine === "strata") {
+    parts.push(bin, "--pack", model);
+    if ($("f-extra").value.trim()) parts.push($("f-extra").value.trim());
+    if ($("use-nprompt").checked) parts.push("--tokens <" + $("f-nprompt").value + " ids>");
+    if ($("use-ngen").checked) parts.push("--max-new", $("f-ngen").value);
+  } else if (engine === "strata-q36") {
+    parts.push(bin, "--model", model);
+    if ($("f-extra").value.trim()) parts.push($("f-extra").value.trim());
+    parts.push("--bench-pp", $("use-nprompt").checked ? $("f-nprompt").value : "512");
+    parts.push("--bench-tg", $("use-ngen").checked ? $("f-ngen").value : "128");
+  } else if (engine === "kindi") {
+    parts.push(bin, "-m dsbench.kindi_runner --pack", model);
+    if ($("use-nprompt").checked) parts.push("--n-prompt", $("f-nprompt").value);
+    if ($("use-ngen").checked) parts.push("--n-gen", $("f-ngen").value);
+    if ($("f-extra").value.trim()) parts.push($("f-extra").value.trim());
+  } else {
+    parts.push(bin, "-m", model);
+    if ($("use-ngl").checked) parts.push("-ngl", $("f-ngl").value);
+    if ($("use-threads").checked) parts.push("-t", $("f-threads").value);
+    if (numa === "llama_isolate") parts.push("--numa isolate");
+    if (numa === "llama_distribute") parts.push("--numa distribute");
+    if ($("f-extra").value.trim()) parts.push($("f-extra").value.trim());
+    if ($("use-nprompt").checked) parts.push("-p", $("f-nprompt").value);
+    if ($("use-ngen").checked) parts.push("-n", $("f-ngen").value);
+    if ($("use-reps").checked) parts.push("-r", $("f-reps").value);
+    parts.push("-o json");
+  }
   $("cmd-preview").textContent = parts.join(" ");
 }
 
@@ -430,6 +479,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   $("preset-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const existing = $("f-id").value ? state.presets.find((x) => x.id === $("f-id").value) : null;
     const payload = {
       id: $("f-id").value || undefined,
       label: $("f-label").value,
@@ -442,6 +492,8 @@ document.addEventListener("DOMContentLoaded", async () => {
       reps: $("use-reps").checked ? Number($("f-reps").value) : null,
       numa_mode: $("f-numa").value,
       extra_flags: $("f-extra").value,
+      phase: existing?.phase || undefined,
+      env: existing?.env || undefined,
     };
     try {
       const res = await api("/api/presets", { method: "POST", body: JSON.stringify(payload) });
@@ -554,6 +606,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     const engines = {};
     if ($("cfg-llama-bench").value.trim()) engines["llama-bench"] = $("cfg-llama-bench").value.trim();
     if ($("cfg-ik-bench").value.trim()) engines["ik-bench"] = $("cfg-ik-bench").value.trim();
+    if ($("cfg-strata").value.trim()) engines["strata"] = $("cfg-strata").value.trim();
+    if ($("cfg-strata-q36").value.trim()) engines["strata-q36"] = $("cfg-strata-q36").value.trim();
+    if ($("cfg-kindi").value.trim()) engines["kindi"] = $("cfg-kindi").value.trim();
     try {
       const res = await api("/api/config", {
         method: "POST",

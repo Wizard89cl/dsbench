@@ -24,7 +24,7 @@ from .hardware import detect_hardware
 from .telemetry import get_telemetry_snapshot
 
 
-VALID_ENGINES = {"llama-bench", "ik-bench"}
+VALID_ENGINES = {"llama-bench", "ik-bench", "strata", "strata-q36", "kindi"}
 
 VALID_NUMA_MODES = {
     "none",
@@ -123,12 +123,11 @@ def normalize_preset(raw: dict[str, Any]) -> dict[str, Any]:
     model = str(raw.get("model", "")).strip()
     if not model:
         raise ValueError("Model path is required")
-    if Path(model).suffix.lower() != ".gguf":
-        raise ValueError("Model must be a .gguf file")
-
     engine = str(raw.get("engine", "llama-bench")).strip() or "llama-bench"
     if engine not in VALID_ENGINES:
         raise ValueError(f"Unsupported engine: {engine}")
+    if engine not in ("strata", "kindi") and Path(model).suffix.lower() != ".gguf":
+        raise ValueError("Model must be a .gguf file")
     numa_mode = str(raw.get("numa_mode", "none")).strip() or "none"
     if numa_mode not in VALID_NUMA_MODES:
         raise ValueError(f"Invalid numa_mode: {numa_mode}")
@@ -149,13 +148,16 @@ def normalize_preset(raw: dict[str, Any]) -> dict[str, Any]:
     n_prompt = _opt_int("n_prompt", 0)
     n_gen = _opt_int("n_gen", 0)
     reps = _opt_int("reps", 1)
-    extra_flags = str(raw.get("extra_flags", "")).strip()
+    extra_flags = str(raw.get("extra_flags") or "").strip()
+    phase = str(raw.get("phase") or "").strip()
+    raw_env = raw.get("env")
+    env = {str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, dict) else {}
 
     # Validate extra_flags tokenization early
     if extra_flags:
         shlex.split(extra_flags)
 
-    return {
+    out: dict[str, Any] = {
         "id": preset_id,
         "label": label,
         "engine": engine,
@@ -168,6 +170,18 @@ def normalize_preset(raw: dict[str, Any]) -> dict[str, Any]:
         "numa_mode": numa_mode,
         "extra_flags": extra_flags,
     }
+    if phase:
+        out["phase"] = phase
+    if env:
+        out["env"] = env
+    return out
+
+
+def format_command_with_env(cmd: list[str], env: dict[str, Any] | None = None) -> str:
+    """Format an argv list with sorted KEY=VAL env prefixes for unambiguous logging."""
+    env_parts = [f"{k}={shlex.quote(str(v))}" for k, v in sorted((env or {}).items())]
+    cmd_parts = [shlex.quote(part) for part in cmd]
+    return " ".join(env_parts + cmd_parts)
 
 
 def build_command(preset: dict[str, Any], cfg: BenchConfig) -> list[str]:
@@ -188,6 +202,44 @@ def build_command(preset: dict[str, Any], cfg: BenchConfig) -> list[str]:
     elif numa_mode == "numactl_node1":
         cmd.extend(["numactl", "--cpunodebind=1", "--membind=1"])
 
+    extra = str(preset.get("extra_flags", "")).strip()
+    extra_tokens = shlex.split(extra) if extra else []
+
+    if engine_key == "strata":
+        cmd.extend([engine_bin, "--pack", str(preset["model"])])
+        if extra_tokens:
+            cmd.extend(extra_tokens)
+        if "--tokens" not in extra_tokens and "--tokens-file" not in extra_tokens:
+            n_prompt = preset.get("n_prompt")
+            if isinstance(n_prompt, int) and n_prompt > 0:
+                tok_str = ",".join(str((i % 900) + 1) for i in range(n_prompt))
+            else:
+                tok_str = "1,2,3,4,5,6,7,8,9"
+            cmd.extend(["--tokens", tok_str])
+        if preset.get("n_gen") is not None and "--max-new" not in extra_tokens:
+            cmd.extend(["--max-new", str(preset["n_gen"])])
+        return cmd
+
+    if engine_key == "strata-q36":
+        cmd.extend([engine_bin, "--model", str(preset["model"])])
+        if extra_tokens:
+            cmd.extend(extra_tokens)
+        if "--bench-pp" not in extra_tokens and "--tokens" not in extra_tokens:
+            pp = preset.get("n_prompt") if preset.get("n_prompt") is not None else 512
+            tg = preset.get("n_gen") if preset.get("n_gen") is not None else 128
+            cmd.extend(["--bench-pp", str(pp), "--bench-tg", str(tg)])
+        return cmd
+
+    if engine_key == "kindi":
+        cmd.extend([engine_bin, "-m", "dsbench.kindi_runner", "--pack", str(preset["model"])])
+        if preset.get("n_prompt") is not None and "--n-prompt" not in extra_tokens:
+            cmd.extend(["--n-prompt", str(preset["n_prompt"])])
+        if preset.get("n_gen") is not None and "--n-gen" not in extra_tokens:
+            cmd.extend(["--n-gen", str(preset["n_gen"])])
+        if extra_tokens:
+            cmd.extend(extra_tokens)
+        return cmd
+
     cmd.extend([engine_bin, "-m", str(preset["model"])])
 
     if preset.get("ngl") is not None:
@@ -200,9 +252,8 @@ def build_command(preset: dict[str, Any], cfg: BenchConfig) -> list[str]:
     elif numa_mode == "llama_distribute":
         cmd.extend(["--numa", "distribute"])
 
-    extra = str(preset.get("extra_flags", "")).strip()
-    if extra:
-        cmd.extend(shlex.split(extra))
+    if extra_tokens:
+        cmd.extend(extra_tokens)
 
     if preset.get("n_prompt") is not None:
         cmd.extend(["-p", str(preset["n_prompt"])])
@@ -215,21 +266,55 @@ def build_command(preset: dict[str, Any], cfg: BenchConfig) -> list[str]:
     return cmd
 
 
+def extract_strata_metrics(raw: str, engine: str) -> tuple[float | None, float | None, int | None, int | None]:
+    # Parse prefill and decode throughput from strata or strata-q36 output.
+    if engine == "strata-q36":
+        matches = list(re.finditer(
+            r"bench\s+\d+:\s+pp(\d+)\s+([\d.]+)\s+tok/s,\s*tg(\d+)\s+([\d.]+)\s+tok/s",
+            raw,
+        ))
+        if matches:
+            n_prompt = int(matches[-1].group(1))
+            n_gen = int(matches[-1].group(3))
+            pp_vals = [float(m.group(2)) for m in matches]
+            tg_vals = [float(m.group(4)) for m in matches]
+            return (
+                round(float(statistics.median(pp_vals)), 2),
+                round(float(statistics.median(tg_vals)), 2),
+                n_prompt,
+                n_gen,
+            )
+
+    pp_m = re.search(r"prefill\s+(\d+)\s+tokens\s+in\s+[\d.]+\s+ms\s*->\s*([\d.]+)\s+tok/s", raw)
+    tg_m = re.search(r"decode\s+(\d+)\s+tokens\s+in\s+[\d.]+\s+ms\s*->\s*([\d.]+)\s+tok/s", raw)
+    pp_ts = round(float(pp_m.group(2)), 2) if pp_m else None
+    tg_ts = round(float(tg_m.group(2)), 2) if tg_m else None
+    n_prompt = int(pp_m.group(1)) if pp_m else None
+    n_gen = int(tg_m.group(1)) if tg_m else None
+    return pp_ts, tg_ts, n_prompt, n_gen
+
+
 def extract_json_array(raw: str) -> list[dict[str, Any]]:
     """Extract JSON array from llama-bench stdout, ignoring diagnostic log lines."""
     decoder = json.JSONDecoder()
-    idx = len(raw)
-    while idx > 0:
-        pos = raw.rfind("[", 0, idx)
-        if pos == -1:
-            break
-        try:
-            parsed, _ = decoder.raw_decode(raw, pos)
-            if isinstance(parsed, list) and all(isinstance(x, dict) for x in parsed):
-                return parsed
-        except json.JSONDecodeError:
-            pass
-        idx = pos
+    cleaned = "\n".join(
+        line
+        for line in raw.splitlines()
+        if not line.lstrip().startswith(("ggml_", "llama_", "main:"))
+    )
+    for text in (raw, cleaned):
+        idx = len(text)
+        while idx > 0:
+            pos = text.rfind("[", 0, idx)
+            if pos == -1:
+                break
+            try:
+                parsed, _ = decoder.raw_decode(text, pos)
+                if isinstance(parsed, list) and all(isinstance(x, dict) for x in parsed):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+            idx = pos
     return []
 
 
@@ -309,11 +394,18 @@ class BenchmarkRunner:
             }
 
     def append_log(self, msg: str) -> None:
-        ts = datetime.now().strftime("%H:%M:%S")
+        now = datetime.now()
+        line = f"[{now.strftime('%H:%M:%S')}] {msg}"
         with self._lock:
-            self._state["logs"].append(f"[{ts}] {msg}")
+            self._state["logs"].append(line)
             if len(self._state["logs"]) > 200:
                 self._state["logs"] = self._state["logs"][-200:]
+            try:
+                self.store.data_dir.mkdir(parents=True, exist_ok=True)
+                with (self.store.data_dir / "runner.log").open("a", encoding="utf-8") as fh:
+                    fh.write(f"[{now.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+            except OSError:
+                pass
 
     def _update_peaks(self, snap: dict[str, Any], ts: float | None = None) -> None:
         now = ts if ts is not None else time.monotonic()
@@ -349,6 +441,17 @@ class BenchmarkRunner:
         selected = [presets_by_id[pid] for pid in preset_ids if pid in presets_by_id]
         if not selected:
             raise ValueError("No valid presets selected")
+
+        seen_cmds: dict[str, str] = {}
+        for p in selected:
+            try:
+                resolved = format_command_with_env(build_command(p, cfg), p.get("env"))
+            except Exception:
+                continue
+            tag = f"{p['label']} ({p['phase']})" if p.get("phase") else p["label"]
+            if resolved in seen_cmds:
+                raise ValueError(f"Duplicate command+env in suite: '{seen_cmds[resolved]}' vs '{tag}'")
+            seen_cmds[resolved] = tag
 
         with self._lock:
             if self._state["status"] == "running":
@@ -401,7 +504,7 @@ class BenchmarkRunner:
                     self._steady_start_ts = None
 
                 model_path = Path(preset["model"])
-                if not model_path.is_file():
+                if not model_path.exists():
                     msg = f"Model file not found: {model_path}"
                     self.append_log(msg)
                     with self._lock:
@@ -417,8 +520,9 @@ class BenchmarkRunner:
                         self._state["last_error"] = msg
                     continue
 
+                cmd_str = format_command_with_env(cmd, preset.get("env"))
                 self.append_log(f"[{idx}/{len(selected)}] Running: {preset['label']}")
-                self.append_log("CMD: " + " ".join(cmd))
+                self.append_log("CMD: " + cmd_str)
 
                 try:
                     stdout_lines: list[str] = []
@@ -433,7 +537,13 @@ class BenchmarkRunner:
                                 # The first stdout lines are the JSON array opening ("[" / "{")
                                 # printed long before any test runs, so anchoring there would
                                 # include model-load time in the "steady state" median.
-                                if mark_steady and self._steady_start_ts is None and '"avg_ts"' in stripped:
+                                is_strata_measure = preset["engine"] in ("strata", "strata-q36", "kindi") and (
+                                    "prefill " in stripped
+                                    or "decode " in stripped
+                                    or "measuring start" in stripped
+                                    or stripped.startswith("bench ")
+                                )
+                                if mark_steady and self._steady_start_ts is None and ('"avg_ts"' in stripped or is_strata_measure):
                                     with self._lock:
                                         if self._steady_start_ts is None:
                                             self._steady_start_ts = time.monotonic()
@@ -442,12 +552,32 @@ class BenchmarkRunner:
                         finally:
                             pipe.close()
 
+                    proc_env = os.environ.copy()
+                    if preset["engine"] in ("strata", "strata-q36"):
+                        proc_env.setdefault("STRATA_ROUTE_TAIL_SKIP", "0")
+                        proc_env.setdefault("STRATA_PREFILL_WARM", "0")
+                    elif preset["engine"] == "kindi":
+                        dsbench_root = str(Path(__file__).resolve().parent.parent)
+                        kindi_bin_p = Path(os.path.abspath(cfg.engines["kindi"]))
+                        kindi_root = str(
+                            kindi_bin_p.parent.parent.parent
+                            if kindi_bin_p.parent.name == "bin" and kindi_bin_p.parent.parent.name == ".venv"
+                            else Path("/srv/hub/tools/kindi")
+                        )
+                        existing_pp = proc_env.get("PYTHONPATH", "")
+                        pp_parts = [dsbench_root, kindi_root] + ([existing_pp] if existing_pp else [])
+                        proc_env["PYTHONPATH"] = os.pathsep.join(pp_parts)
+                        proc_env.setdefault("CUDA_PATH", "/usr")
+                    for k, v in (preset.get("env") or {}).items():
+                        proc_env[str(k)] = str(v)
+
                     proc = subprocess.Popen(
                         cmd,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
                         text=True,
                         bufsize=1,
+                        env=proc_env,
                         start_new_session=True,
                     )
                     test_start = time.monotonic()
@@ -496,12 +626,19 @@ class BenchmarkRunner:
                             self._state["last_error"] = msg
                         continue
 
-                    rows = extract_json_array(stdout)
-                    pp_row = next((r for r in rows if r.get("n_prompt", 0) > 0 and r.get("n_gen", 0) == 0), None)
-                    tg_row = next((r for r in rows if r.get("n_gen", 0) > 0 and r.get("n_prompt", 0) == 0), None)
+                    if preset["engine"] in ("strata", "strata-q36", "kindi"):
+                        pp_ts, tg_ts, parsed_pp, parsed_tg = extract_strata_metrics(
+                            stdout + "\n" + stderr, preset["engine"]
+                        )
+                        pp_row = {"n_prompt": parsed_pp} if parsed_pp is not None else None
+                        tg_row = {"n_gen": parsed_tg} if parsed_tg is not None else None
+                    else:
+                        rows = extract_json_array(stdout)
+                        pp_row = next((r for r in rows if r.get("n_prompt", 0) > 0 and r.get("n_gen", 0) == 0), None)
+                        tg_row = next((r for r in rows if r.get("n_gen", 0) > 0 and r.get("n_prompt", 0) == 0), None)
 
-                    pp_ts = round(float(pp_row.get("avg_ts", 0.0)), 2) if pp_row else None
-                    tg_ts = round(float(tg_row.get("avg_ts", 0.0)), 2) if tg_row else None
+                        pp_ts = round(float(pp_row.get("avg_ts", 0.0)), 2) if pp_row else None
+                        tg_ts = round(float(tg_row.get("avg_ts", 0.0)), 2) if tg_row else None
 
                     with self._lock:
                         p0 = self._state["peak_temp_cpu0"]
@@ -512,7 +649,7 @@ class BenchmarkRunner:
                         "id": f"{preset['id']}_{int(time.time() * 1000)}",
                         "preset_id": preset["id"],
                         "label": preset["label"],
-                        "phase": phase,
+                        "phase": preset.get("phase") or phase,
                         "engine": preset["engine"],
                         "model_file": model_path.name,
                         "n_prompt": pp_row.get("n_prompt") if pp_row else preset.get("n_prompt"),
@@ -527,7 +664,7 @@ class BenchmarkRunner:
                         "median_temp_gpu": self._steady_median("gpu"),
                         "cpu_model": hw["cpu_model"],
                         "gpu_name": hw["gpu_name"],
-                        "cmd": " ".join(cmd),
+                        "cmd": cmd_str,
                         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     }
                     self.store.append_result(entry)

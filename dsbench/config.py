@@ -76,6 +76,32 @@ class BenchConfig:
             if detected:
                 cfg.engines["ik-bench"] = detected
 
+        if "strata" not in cfg.engines:
+            detected = _detect_binary([
+                "strata",
+                "/srv/hub/tools/Strata/build/strata",
+                str(Path.home() / "Strata/build/strata"),
+            ])
+            if detected:
+                cfg.engines["strata"] = detected
+
+        if "strata-q36" not in cfg.engines:
+            detected = _detect_binary([
+                "strata-q36",
+                "/srv/hub/tools/Strata/build/strata-q36",
+                str(Path.home() / "Strata/build/strata-q36"),
+            ])
+            if detected:
+                cfg.engines["strata-q36"] = detected
+
+        if "kindi" not in cfg.engines:
+            detected = _detect_binary([
+                "/srv/hub/tools/kindi/.venv/bin/python",
+                str(Path.home() / "kindi/.venv/bin/python"),
+            ])
+            if detected:
+                cfg.engines["kindi"] = detected
+
         # Default models directory if none provided
         if not cfg.models_dirs:
             home_models = Path.home() / "models"
@@ -95,6 +121,12 @@ class BenchConfig:
                 cfg.engines["llama-bench"] = str(cli_overrides["llama_bench"])
             if cli_overrides.get("ik_bench"):
                 cfg.engines["ik-bench"] = str(cli_overrides["ik_bench"])
+            if cli_overrides.get("strata"):
+                cfg.engines["strata"] = str(cli_overrides["strata"])
+            if cli_overrides.get("strata_q36"):
+                cfg.engines["strata-q36"] = str(cli_overrides["strata_q36"])
+            if cli_overrides.get("kindi"):
+                cfg.engines["kindi"] = str(cli_overrides["kindi"])
 
         return cfg
 
